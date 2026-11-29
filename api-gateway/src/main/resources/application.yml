@@ -3,10 +3,41 @@ spring:
     name: api-gateway
   cloud:
     gateway:
-        discovery:
-          locator:
-            enabled: true
+      server:
+        webmvc:
+          # Explicit routes for the WebMVC (servlet) flavour of Spring Cloud Gateway.
+          # "lb://<service-id>" = resolve the service through Eureka and
+          # load-balance across all its running instances (Spring Cloud LoadBalancer).
+          routes:
+            # ---- Clean routes (recommended) ----
+            # http://localhost:8765/quiz/**      -> QUIZ-SERVICE/quiz/**
+            - id: quiz-service
+              uri: lb://quiz-service
+              predicates:
+                - Path=/quiz/**
+
+            # http://localhost:8765/question/**  -> QUESTION-SERVICE/question/**
+            - id: question-service
+              uri: lb://question-service
+              predicates:
+                - Path=/question/**
+
+            # ---- Service-ID prefixed routes (same style as a discovery locator) ----
+            # http://localhost:8765/QUIZ-SERVICE/quiz/get/1 -> QUIZ-SERVICE/quiz/get/1
+            - id: quiz-service-by-id
+              uri: lb://quiz-service
+              predicates:
+                - Path=/QUIZ-SERVICE/**,/quiz-service/**
+              filters:
+                - StripPrefix=1
+
+            # http://localhost:8765/QUESTION-SERVICE/question/allQuestions -> QUESTION-SERVICE/question/allQuestions
+            - id: question-service-by-id
+              uri: lb://question-service
+              predicates:
+                - Path=/QUESTION-SERVICE/**,/question-service/**
+              filters:
+                - StripPrefix=1
 
 server:
   port: 8765
-

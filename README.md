@@ -142,7 +142,7 @@ quiz-microservice/
 │   ├── pom.xml
 │   └── src/main/
 │       ├── java/com/example/Main.java
-│       └── resources/application.yml             # discovery locator enabled
+│       └── resources/application.yml             # explicit lb:// routes
 │
 ├── question-service/                 # ❓ Question bank + scoring (port 8080)
 │   ├── pom.xml
@@ -233,40 +233,77 @@ eureka:
 
 **How it is configured:**
 
+Dependencies: `spring-cloud-starter-gateway-server-webmvc` + `spring-cloud-starter-netflix-eureka-client`.
+
+This project uses the **WebMVC (servlet)** flavour of Spring Cloud Gateway. Its routes are defined **explicitly** under `spring.cloud.gateway.server.webmvc.routes`:
+
 ```yaml
 spring:
   application:
     name: api-gateway
   cloud:
     gateway:
-      discovery:
-        locator:
-          enabled: true      # automatically create a route for every service in Eureka
+      server:
+        webmvc:
+          routes:
+            # Clean routes:  /quiz/**  and  /question/**
+            - id: quiz-service
+              uri: lb://quiz-service          # lb:// = look up in Eureka + load-balance
+              predicates:
+                - Path=/quiz/**
+            - id: question-service
+              uri: lb://question-service
+              predicates:
+                - Path=/question/**
+
+            # Service-ID prefixed routes:  /QUIZ-SERVICE/**  and  /QUESTION-SERVICE/**
+            - id: quiz-service-by-id
+              uri: lb://quiz-service
+              predicates:
+                - Path=/QUIZ-SERVICE/**,/quiz-service/**
+              filters:
+                - StripPrefix=1               # remove "/QUIZ-SERVICE" before forwarding
+            - id: question-service-by-id
+              uri: lb://question-service
+              predicates:
+                - Path=/QUESTION-SERVICE/**,/question-service/**
+              filters:
+                - StripPrefix=1
 server:
   port: 8765
 ```
 
-Dependencies: `spring-cloud-starter-gateway-server-webmvc` + `spring-cloud-starter-netflix-eureka-client`.
+**Key ideas:**
 
-**How it works – the "discovery locator":**
-With the discovery locator enabled, the gateway **automatically creates routes** from the services registered in Eureka. The first part of the path is the **service ID**, the rest is forwarded to that service:
+| Part | Meaning |
+|---|---|
+| `id` | Just a unique name for the route |
+| `predicates: Path=...` | *Which* incoming requests this route handles |
+| `uri: lb://quiz-service` | *Where* to send them. `lb://` tells the gateway to ask **Eureka** for the instances of `quiz-service` and **load-balance** between them, so no host or port is hard-coded |
+| `filters: StripPrefix=1` | Removes the first path segment (`/QUIZ-SERVICE`) before forwarding |
+
+**Two equivalent URL styles are supported:**
 
 ```
-http://localhost:8765/{SERVICE-ID}/{path-inside-service}
+Clean style:        http://localhost:8765/quiz/get/1
+                                          └───┬────┘
+                                 matched by Path=/quiz/** → forwarded as /quiz/get/1
 
-http://localhost:8765/QUIZ-SERVICE/quiz/get/1
-                      └────┬─────┘└────┬────┘
-                   which service    forwarded as /quiz/get/1
+Service-ID style:   http://localhost:8765/QUIZ-SERVICE/quiz/get/1
+                                          └────┬─────┘└────┬────┘
+                                       stripped (StripPrefix=1)   forwarded as /quiz/get/1
 ```
 
 Steps for each request:
 
-1. Client calls `http://localhost:8765/QUIZ-SERVICE/quiz/get/1`.
-2. Gateway reads the service ID → `QUIZ-SERVICE`.
-3. Gateway asks its (cached) Eureka registry → *"QUIZ-SERVICE is at `host:8082`"*.
-4. If several instances exist, the **load balancer** picks one.
-5. Gateway strips the service ID and forwards `GET /quiz/get/1` to that instance.
+1. Client calls `http://localhost:8765/quiz/get/1` (or `/QUIZ-SERVICE/quiz/get/1`).
+2. The gateway finds the route whose `Path` predicate matches, and its `uri` is `lb://quiz-service`.
+3. The load balancer asks the (cached) Eureka registry: *"QUIZ-SERVICE is at `host:8082`"*.
+4. If several instances exist, it picks one (round-robin).
+5. Filters run (e.g. `StripPrefix`), then the gateway forwards `GET /quiz/get/1` to that instance.
 6. The response travels back through the gateway to the client.
+
+> If a service isn't running or registered yet, the gateway answers **503 "Unable to find instance for quiz-service"**. A path that matches no route returns **404**.
 
 ---
 
@@ -658,7 +695,7 @@ Observations from scanning the code that are worth knowing:
 - **Question Service port** – `question-service/application.yml` doesn't set `server.port`, so it uses Spring Boot's default **8080**. Consider setting it explicitly (e.g. `8081`) for clarity.
 - **Spring Cloud version mismatch** – `question-service` uses `2026.0.0-SNAPSHOT` (with the Spring snapshot repo) while the other modules use `2026.0.0`. Aligning them to the release version is recommended.
 - **Unused dependency** – `question-service` includes `spring-cloud-starter-openfeign` but doesn't make Feign calls. It can be removed.
-- **Gateway property names** – the gateway uses the WebMVC flavour (`spring-cloud-starter-gateway-server-webmvc`). Recent Spring Cloud Gateway releases moved/renamed several configuration properties (e.g. under `spring.cloud.gateway.server.webmvc.*` / `spring.cloud.gateway.server.webflux.*`). If `http://localhost:8765/QUIZ-SERVICE/...` returns 404, check the Spring Cloud Gateway docs for your version, or define explicit routes using `lb://QUIZ-SERVICE` / `lb://QUESTION-SERVICE` URIs.
+- **Gateway routes** – the WebMVC gateway does not use the reactive `spring.cloud.gateway.discovery.locator.enabled` property, so routes are declared explicitly with `lb://` URIs under `spring.cloud.gateway.server.webmvc.routes`. **When you add a new service, add a route for it** in `api-gateway/src/main/resources/application.yml`.
 - **Error handling** – `quizRepository.findById(id).get()` throws if the quiz doesn't exist; returning `404` would be friendlier. Similarly, `updateQuestion` returns an empty `Question` when not found.
 - **Duplicated DTOs** – `QuestionWrapper` and `AnswerResponse` exist in both services. A shared library module could hold them (a trade-off against service independence).
 - **Secrets** – DB credentials are in plain text in `application.yml`. Use environment variables or a **Spring Cloud Config Server** for real deployments.
